@@ -79,6 +79,18 @@ export const biomeConfigSchema = z.looseObject({
       jsxRuntime: z.string().optional().catch(undefined),
     })
     .optional(),
+  json: z
+    .looseObject({
+      formatter: z
+        .looseObject({
+          indentWidth: z.number().positive().optional().catch(undefined),
+          lineWidth: z.number().positive().optional().catch(undefined),
+        })
+        .optional()
+        .catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 export const tsConfigSchema = z.looseObject({

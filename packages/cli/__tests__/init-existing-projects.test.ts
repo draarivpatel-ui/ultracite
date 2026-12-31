@@ -264,6 +264,99 @@ describe("init on a project with a setup of its own", () => {
     );
   });
 
+  test("keeps a Biome config formatted when init runs again", () => {
+    init("--linter", "biome");
+    init("--linter", "biome", "--frameworks", "react");
+
+    const updated = read("biome.jsonc");
+    expect(updated).toContain(
+      '  "extends": ["ultracite/biome/core", "ultracite/biome/react"]'
+    );
+
+    init("--linter", "biome", "--frameworks", "react");
+    expect(read("biome.jsonc")).toBe(updated);
+  });
+
+  test("uses the Biome JSON line width for a changed extends list", () => {
+    const core = "ultracite/biome/core";
+    const react = "ultracite/biome/react";
+    const inline = `  "extends": ["${core}", "${react}"]`;
+    const expanded = `  "extends": [\n    "${core}",\n    "${react}"\n  ]`;
+
+    const writeConfig = (width: number, comma: boolean) => {
+      write(
+        "biome.jsonc",
+        `{\n  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",\n  "json": { "formatter": { "lineWidth": ${width} } },\n  "extends": ["${core}"]${
+          comma ? ',\n  "vcs": { "enabled": false }' : ""
+        }\n}\n`
+      );
+    };
+
+    for (const [width, comma, shouldInline] of [
+      [62, false, true],
+      [61, false, false],
+      [63, true, true],
+      [62, true, false],
+      [60, false, false],
+    ] as const) {
+      writeConfig(width, comma);
+      init("--linter", "biome", "--frameworks", "react");
+
+      const expected = shouldInline ? inline : expanded;
+      expect(read("biome.jsonc")).toContain(`${expected}${comma ? "," : ""}\n`);
+    }
+  });
+
+  test("uses a wide Biome JSON line width for a changed extends list", () => {
+    const local = `./${"a".repeat(30)}.jsonc`;
+    const entries = [local, "ultracite/biome/core", "ultracite/biome/react"];
+
+    const renderedEntries = entries
+      .map((entry) => JSON.stringify(entry))
+      .join(", ");
+
+    const inline = `  "extends": [${renderedEntries}]`;
+
+    expect(inline.length).toBeGreaterThan(80);
+    expect(inline.length).toBeLessThanOrEqual(120);
+
+    write(
+      "biome.jsonc",
+      `{\n  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",\n  "json": { "formatter": { "lineWidth": 120 } },\n  "extends": ["${local}"]\n}\n`
+    );
+    init("--linter", "biome", "--frameworks", "react");
+
+    expect(read("biome.jsonc")).toContain(`${inline}\n`);
+  });
+
+  test("counts tabs with the Biome JSON indent width", () => {
+    const core = "ultracite/biome/core";
+    const react = "ultracite/biome/react";
+    const inline = `\t"extends": ["${core}", "${react}"]`;
+    const expanded = `\t"extends": [\n\t\t"${core}",\n\t\t"${react}"\n\t]`;
+
+    const writeConfig = (width: number, indentWidth?: number) => {
+      const indent = indentWidth ? `, "indentWidth": ${indentWidth}` : "";
+      write(
+        "biome.jsonc",
+        `{\n\t"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",\n\t"json": { "formatter": { "indentStyle": "tab", "lineWidth": ${width}${indent} } },\n\t"extends": ["${core}"]\n}\n`
+      );
+    };
+
+    for (const [width, indentWidth, shouldInline] of [
+      [64, 4, true],
+      [63, 4, false],
+      [62, undefined, true],
+      [61, undefined, false],
+    ] as const) {
+      writeConfig(width, indentWidth);
+      init("--linter", "biome", "--frameworks", "react");
+
+      const expected = shouldInline ? inline : expanded;
+      expect(read("biome.jsonc")).toContain(`${expected}\n`);
+    }
+  });
+
   test("leaves a config that exports a const as written", () => {
     const configs = {
       "oxfmt.config.mts":

@@ -3,7 +3,12 @@ import nodePath from "node:path";
 import process from "node:process";
 
 import { log } from "@clack/prompts";
-import { applyEdits, modify } from "jsonc-parser";
+import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  parseTree,
+} from "jsonc-parser";
 import type { z } from "zod";
 
 import type { options } from "../data/options";
@@ -180,20 +185,73 @@ const getUpdatedExtends = (
 };
 
 const PRINT_WIDTH = 80;
+const DEFAULT_INDENT_WIDTH = 2;
 
-// Biome's own formatting: `extends` goes on one line when it fits, so
-// `ultracite check` passes on the file init wrote.
+interface ListFormat {
+  indentWidth: number;
+  lineWidth: number;
+}
+
+const DEFAULT_LIST_FORMAT: ListFormat = {
+  indentWidth: DEFAULT_INDENT_WIDTH,
+  lineWidth: PRINT_WIDTH,
+};
+
+// The core preset gives JSON its own formatter settings, and those
+// language-specific settings win over a project's root formatter settings in
+// Biome. Only a JSON-specific setting of the project changes them here.
+const listFormatOf = (config: BiomeConfig): ListFormat => ({
+  indentWidth:
+    config.json?.formatter?.indentWidth ?? DEFAULT_LIST_FORMAT.indentWidth,
+  lineWidth: config.json?.formatter?.lineWidth ?? DEFAULT_LIST_FORMAT.lineWidth,
+});
+
+const displayWidth = (text: string, indentWidth: number): number =>
+  [...text].reduce(
+    (width, char) => width + (char === "\t" ? indentWidth : 1),
+    0
+  );
+
+// Biome's own formatting: `extends` goes on one line when the whole line
+// fits, so `ultracite check` passes on the file init wrote.
+const writeInlineExtends = (
+  contents: string,
+  extendsList: readonly string[],
+  format: ListFormat
+): string => {
+  const tree = parseTree(contents);
+  const node = tree && findNodeAtLocation(tree, ["extends"]);
+
+  if (!node || node.type !== "array") {
+    return contents;
+  }
+
+  const entries = extendsList.map((entry) => JSON.stringify(entry));
+  const list = `[${entries.join(", ")}]`;
+  const end = node.offset + node.length;
+  const lineStart = contents.lastIndexOf("\n", node.offset) + 1;
+  const newline = contents.indexOf("\n", end);
+  const lineEnd = newline === -1 ? contents.length : newline;
+  const suffix = contents.slice(end, lineEnd).replace(/\r$/u, "");
+  const line = `${contents.slice(lineStart, node.offset)}${list}${suffix}`;
+
+  return displayWidth(line, format.indentWidth) <= format.lineWidth
+    ? `${contents.slice(0, node.offset)}${list}${contents.slice(end)}`
+    : contents;
+};
+
 const renderConfig = (config: GeneratedConfig): string => {
   const json = JSON.stringify(config, null, 2);
-  const entries = config.extends.map((entry) => JSON.stringify(entry));
-  const line = `  "extends": [${entries.join(", ")}]`;
 
-  return `${
-    line.length < PRINT_WIDTH
-      ? json.replace(/^ {2}"extends": \[[^\]]*\]/mu, () => line)
-      : json
-  }\n`;
+  return `${writeInlineExtends(json, config.extends, DEFAULT_LIST_FORMAT)}\n`;
 };
+
+const sameStringList = (
+  left: readonly string[],
+  right: readonly string[]
+): boolean =>
+  left.length === right.length &&
+  left.every((entry, index) => entry === right[index]);
 
 interface NestedConfigOptions {
   dir: string;
@@ -359,21 +417,26 @@ export const biome = {
 
     // Edit the document in place so comments and formatting survive.
     const formattingOptions = detectJsonFormatting(existingContents);
+    const nextExtends = getUpdatedExtends(existingExtends, opts);
 
-    let contents = applyEdits(
-      existingContents,
-      modify(
-        existingContents,
-        ["extends"],
-        getUpdatedExtends(existingExtends, opts),
-        {
+    let contents = existingContents;
+
+    if (!sameStringList(existingExtends, nextExtends)) {
+      contents = applyEdits(
+        contents,
+        modify(contents, ["extends"], nextExtends, {
           formattingOptions,
           // A new extends list goes at the top, after any $schema.
           getInsertionIndex: (properties) =>
             properties[0] === "$schema" ? 1 : 0,
-        }
-      )
-    );
+        })
+      );
+      contents = writeInlineExtends(
+        contents,
+        nextExtends,
+        listFormatOf(parsed)
+      );
+    }
 
     contents = applyEdits(
       contents,
